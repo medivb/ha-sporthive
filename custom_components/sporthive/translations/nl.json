@@ -41,10 +41,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Sporthive activiteiten",
-        "description": "Selecteer de activiteiten die moeten worden genegeerd. Ze worden niet meegenomen in de sensoren en de lange-termijn statistieken; na opslaan worden de statistieken opnieuw gegenereerd.",
+        "title": "Sporthive instellingen",
+        "description": "Een ronde is snel als die sneller is dan de snelle-rondegrens. Een vlakke reeks is een opeenvolging van snelle ronden in één sessie waarin de langzaamste en de snelste ronde maximaal de marge van elkaar verschillen. Geselecteerde activiteiten worden niet meegenomen in de sensoren en de lange-termijn statistieken; na opslaan worden de statistieken opnieuw gegenereerd.",
         "data": {
-          "excluded_activities": "Genegeerde activiteiten"
+          "excluded_activities": "Genegeerde activiteiten",
+          "fast_lap_max_s": "Snelle-rondegrens",
+          "flat_margin_s": "Marge vlakke reeks",
+          "flat_min_laps": "Minimum aantal ronden in een vlakke reeks"
+        },
+        "data_description": {
+          "fast_lap_max_s": "Ronden sneller dan dit tellen als snelle ronden.",
+          "flat_margin_s": "Maximaal verschil tussen de langzaamste en de snelste ronde van een reeks.",
+          "flat_min_laps": "Kortere reeksen tellen niet als vlakke reeks."
         }
       }
     }

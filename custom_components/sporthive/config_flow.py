@@ -19,6 +19,9 @@ from homeassistant.util import dt as dt_util
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -43,9 +46,15 @@ from .const import (
     CONF_ACTIVITY,
     CONF_EXCLUDED,
     CONF_CHIP,
+    CONF_FAST_LAP_MAX,
+    CONF_FLAT_MARGIN,
+    CONF_FLAT_MIN_LAPS,
     CONF_REFRESH_EXPIRES,
     CONF_REFRESH_TOKEN,
     CONF_SEED_ACTIVITY,
+    DEFAULT_FAST_LAP_MAX,
+    DEFAULT_FLAT_MARGIN,
+    DEFAULT_FLAT_MIN_LAPS,
     DOMAIN,
 )
 from .models import activity_start, location_label, parse_activity_id
@@ -188,14 +197,20 @@ class SporthiveConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class SporthiveOptionsFlow(OptionsFlow):
-    """Choose activities that should be ignored."""
+    """Fast-lap and flat-streak settings, and activities that should be ignored."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """Show all known activities; ticked ones are excluded."""
+        """Show the lap settings and all known activities; ticked ones are excluded."""
         if user_input is not None:
             return self.async_create_entry(
-                data={CONF_EXCLUDED: sorted(user_input.get(CONF_EXCLUDED, []))}
+                data={
+                    CONF_FAST_LAP_MAX: float(user_input[CONF_FAST_LAP_MAX]),
+                    CONF_FLAT_MARGIN: float(user_input[CONF_FLAT_MARGIN]),
+                    CONF_FLAT_MIN_LAPS: int(user_input[CONF_FLAT_MIN_LAPS]),
+                    CONF_EXCLUDED: sorted(user_input.get(CONF_EXCLUDED, [])),
+                }
             )
+        saved = self.config_entry.options
 
         coordinator = getattr(self.config_entry, "runtime_data", None)
         activities = coordinator.all_activities.values() if coordinator else []
@@ -209,7 +224,7 @@ class SporthiveOptionsFlow(OptionsFlow):
             )
             for a in sorted(activities, key=activity_start)
         ]
-        current = [str(i) for i in self.config_entry.options.get(CONF_EXCLUDED, [])]
+        current = [str(i) for i in saved.get(CONF_EXCLUDED, [])]
         known = {o["value"] for o in options}
         options += [SelectOptionDict(value=i, label=f"Activity {i}") for i in current if i not in known]
 
@@ -217,6 +232,30 @@ class SporthiveOptionsFlow(OptionsFlow):
             step_id="init",
             data_schema=vol.Schema(
                 {
+                    vol.Required(
+                        CONF_FAST_LAP_MAX,
+                        default=saved.get(CONF_FAST_LAP_MAX, DEFAULT_FAST_LAP_MAX),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=1, max=600, step=0.1, unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_FLAT_MARGIN,
+                        default=saved.get(CONF_FLAT_MARGIN, DEFAULT_FLAT_MARGIN),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0, max=120, step=0.1, unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    ),
+                    vol.Required(
+                        CONF_FLAT_MIN_LAPS,
+                        default=saved.get(CONF_FLAT_MIN_LAPS, DEFAULT_FLAT_MIN_LAPS),
+                    ): NumberSelector(
+                        NumberSelectorConfig(min=2, max=100, step=1, mode=NumberSelectorMode.BOX)
+                    ),
                     vol.Optional(CONF_EXCLUDED, default=current): SelectSelector(
                         SelectSelectorConfig(
                             options=options, multiple=True, mode=SelectSelectorMode.LIST

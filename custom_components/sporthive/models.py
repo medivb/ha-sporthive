@@ -5,9 +5,10 @@ This module has no Home Assistant imports, so it can be unit tested on its own.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 import re
 from typing import Any
 
@@ -128,25 +129,234 @@ def summarize_activity(activity: dict[str, Any], sessions: dict[str, Any]) -> di
 
 
 def lap_times(sessions: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return a compact list of laps for the latest-activity attribute."""
+    """Return every lap of an activity, in order, with start and end time."""
     result: list[dict[str, Any]] = []
     for session in sessions.get("sessions") or []:
         for lap in session.get("laps") or []:
             result.append(
-                {
-                    "session": session.get("id"),
-                    "lap": lap.get("nr"),
-                    "start": lap.get("dateTimeStart"),
-                    "duration_s": parse_duration(lap.get("duration")),
-                    "speed_kph": _kph(lap.get("speed")),
-                }
+                _lap(
+                    session.get("id"),
+                    lap.get("nr"),
+                    lap.get("dateTimeStart"),
+                    parse_duration(lap.get("duration")),
+                    _kph(lap.get("speed")),
+                    lap.get("status"),
+                )
             )
     return result
+
+
+def _lap(
+    session: Any,
+    number: Any,
+    start: str | None,
+    duration_s: float | None,
+    speed_kph: float | None,
+    status: str | None,
+) -> dict[str, Any]:
+    end = None
+    if start and duration_s is not None:
+        end = (datetime.fromisoformat(start) + timedelta(seconds=duration_s)).isoformat(
+            timespec="milliseconds"
+        )
+    return {
+        "session": session,
+        "lap": number,
+        "start": start,
+        "end": end,
+        "duration_s": duration_s,
+        "speed_kph": speed_kph,
+        "status": status,
+    }
+
+
+# Laps are stored as compact rows; the end time is derived when unpacking.
+LAP_COLUMNS = ("session", "lap", "start", "duration_s", "speed_kph", "status")
+
+
+def pack_laps(laps: Iterable[dict[str, Any]]) -> list[list[Any]]:
+    """Turn lap dictionaries into compact rows for storage."""
+    return [[lap.get(column) for column in LAP_COLUMNS] for lap in laps]
+
+
+def unpack_laps(rows: Iterable[list[Any]]) -> list[dict[str, Any]]:
+    """Turn stored rows back into lap dictionaries (see lap_times)."""
+    return [_lap(*row) for row in rows]
+
+
+# --- Fast laps and flat streaks -------------------------------------------
+
+
+@dataclass(frozen=True)
+class LapSettings:
+    """Thresholds for fast laps and flat streaks."""
+
+    fast_lap_max_s: float = 70.0
+    flat_margin_s: float = 10.0
+    flat_min_laps: int = 3
+
+
+def _is_fast(lap: dict[str, Any], settings: LapSettings) -> bool:
+    duration = lap.get("duration_s")
+    return duration is not None and duration < settings.fast_lap_max_s
+
+
+def _longest_window(durations: list[float], margin: float) -> tuple[int, int]:
+    """Longest run (first one on ties) whose slowest and fastest lap differ <= margin.
+
+    Returns (start, end) as an inclusive index range.
+    """
+    best = (0, 0)
+    left = 0
+    max_q: deque[int] = deque()
+    min_q: deque[int] = deque()
+    for right, value in enumerate(durations):
+        while max_q and durations[max_q[-1]] <= value:
+            max_q.pop()
+        max_q.append(right)
+        while min_q and durations[min_q[-1]] >= value:
+            min_q.pop()
+        min_q.append(right)
+        while durations[max_q[0]] - durations[min_q[0]] > margin + 1e-9:
+            left += 1
+            if max_q[0] < left:
+                max_q.popleft()
+            if min_q[0] < left:
+                min_q.popleft()
+        if right - left > best[1] - best[0]:
+            best = (left, right)
+    return best
+
+
+def flat_streaks(laps: list[dict[str, Any]], settings: LapSettings) -> list[dict[str, Any]]:
+    """Find flat streaks: consecutive fast laps within a small margin.
+
+    A streak is a run of consecutive laps in one session, all faster than
+    ``fast_lap_max_s``, where the slowest and the fastest lap differ by at
+    most ``flat_margin_s``, with at least ``flat_min_laps`` laps. A slower lap
+    or a new session ends a streak. Streaks do not overlap: the longest one
+    is taken first, then the longest in the remaining laps, and so on.
+    Lap indexes in the result refer to positions in ``laps``.
+    """
+    # Runs of consecutive fast laps within one session.
+    segments: list[list[int]] = []
+    current: list[int] = []
+    previous_session: Any = object()
+    for index, lap in enumerate(laps):
+        fast = _is_fast(lap, settings)
+        if current and (not fast or lap.get("session") != previous_session):
+            segments.append(current)
+            current = []
+        if fast:
+            current.append(index)
+        previous_session = lap.get("session")
+    if current:
+        segments.append(current)
+
+    minimum = max(2, settings.flat_min_laps)
+    found: list[tuple[int, int]] = []
+    todo = [segment for segment in segments if len(segment) >= minimum]
+    while todo:
+        segment = todo.pop()
+        durations = [laps[i]["duration_s"] for i in segment]
+        start, end = _longest_window(durations, settings.flat_margin_s)
+        if end - start + 1 < minimum:
+            continue
+        found.append((segment[start], segment[end]))
+        for part in (segment[:start], segment[end + 1 :]):
+            if len(part) >= minimum:
+                todo.append(part)
+
+    streaks: list[dict[str, Any]] = []
+    for number, (first, last) in enumerate(sorted(found), start=1):
+        durations = [laps[i]["duration_s"] for i in range(first, last + 1)]
+        streaks.append(
+            {
+                "streak": number,
+                "first_lap": first + 1,
+                "last_lap": last + 1,
+                "laps": last - first + 1,
+                "session": laps[first].get("session"),
+                "start": laps[first].get("start"),
+                "end": laps[last].get("end"),
+                "duration_s": round(sum(durations), 3),
+                "fastest_s": min(durations),
+                "slowest_s": max(durations),
+                "spread_s": round(max(durations) - min(durations), 3),
+                "average_s": round(sum(durations) / len(durations), 3),
+            }
+        )
+    return streaks
+
+
+def analyse_laps(laps: list[dict[str, Any]] | None, settings: LapSettings) -> dict[str, Any]:
+    """Fast-lap and flat-streak figures for one activity.
+
+    Returns None values when the laps of the activity are not known yet.
+    """
+    if not laps:
+        return {
+            "fast_lap_count": None,
+            "fast_lap_average_s": None,
+            "flat_streak_count": None,
+            "flat_streak_lap_count": None,
+            "longest_flat_streak_laps": None,
+            "longest_flat_streak_s": None,
+            "longest_flat_streak_at": None,
+        }
+    fast = [lap["duration_s"] for lap in laps if _is_fast(lap, settings)]
+    streaks = flat_streaks(laps, settings)
+    longest = max(streaks, key=lambda s: (s["laps"], -s["first_lap"]), default=None)
+    return {
+        "fast_lap_count": len(fast),
+        "fast_lap_average_s": round(sum(fast) / len(fast), 3) if fast else None,
+        "flat_streak_count": len(streaks),
+        "flat_streak_lap_count": sum(s["laps"] for s in streaks),
+        "longest_flat_streak_laps": longest["laps"] if longest else 0,
+        "longest_flat_streak_s": longest["duration_s"] if longest else None,
+        "longest_flat_streak_at": longest["start"] if longest else None,
+    }
+
+
+def annotate_laps(
+    laps: list[dict[str, Any]], settings: LapSettings
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Laps with their position, time since the first lap, fast flag and streak.
+
+    Returns (laps, streaks). Intended for charts, e.g. the ApexCharts card.
+    """
+    streaks = flat_streaks(laps, settings)
+    streak_of: dict[int, int] = {}
+    for streak in streaks:
+        for position in range(streak["first_lap"], streak["last_lap"] + 1):
+            streak_of[position] = streak["streak"]
+    first_start = next((lap["start"] for lap in laps if lap.get("start")), None)
+    origin = datetime.fromisoformat(first_start) if first_start else None
+    result: list[dict[str, Any]] = []
+    for position, lap in enumerate(laps, start=1):
+        offset = None
+        if origin and lap.get("start"):
+            offset = round((datetime.fromisoformat(lap["start"]) - origin).total_seconds(), 3)
+        result.append(
+            {
+                "index": position,
+                **lap,
+                "offset_s": offset,
+                "fast": _is_fast(lap, settings),
+                "streak": streak_of.get(position),
+            }
+        )
+    return result, streaks
 
 
 def activity_start(summary: dict[str, Any]) -> datetime:
     """Return the activity start as an aware UTC datetime."""
     return datetime.fromisoformat(summary["start"]).astimezone(UTC)
+
+
+def _sort_start(summary: dict[str, Any]) -> datetime:
+    """Sort key that also accepts activities without a start time."""
+    return activity_start(summary) if summary.get("start") else datetime.min.replace(tzinfo=UTC)
 
 
 # --- Long-term statistics -------------------------------------------------
@@ -176,6 +386,15 @@ STAT_DEFS: tuple[StatDef, ...] = (
         "min",
         "sum",
         lambda a: None if a.get("active_time_s") is None else round(a["active_time_s"] / 60, 2),
+    ),
+    StatDef("fast_laps", "Fast laps", None, "sum", lambda a: a.get("fast_lap_count")),
+    StatDef("flat_streaks", "Flat streaks", None, "sum", lambda a: a.get("flat_streak_count")),
+    StatDef(
+        "longest_flat_streak",
+        "Longest flat streak",
+        None,
+        "mean",
+        lambda a: a.get("longest_flat_streak_laps"),
     ),
 )
 
@@ -269,7 +488,10 @@ def statistic_series(
 def legacy_statistic_ids(domain: str, chip_code: str) -> list[str]:
     """Combined per-chip IDs used by v0.1–v0.2 for lap times and speeds."""
     slug = chip_slug(chip_code)
-    return [f"{domain}:{slug}_{d.key}" for d in STAT_DEFS if d.kind == "mean"]
+    return [
+        f"{domain}:{slug}_{key}"
+        for key in ("best_lap", "average_lap", "median_lap", "fastest_speed")
+    ]
 
 
 def location_overview(summaries: Iterable[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -316,11 +538,18 @@ def overall_records(summaries: Iterable[dict[str, Any]]) -> dict[str, dict[str, 
     """
     summaries = list(summaries)
 
-    def _record(value_key: str, at_key: str, pick) -> dict[str, Any] | None:
-        candidates = [a for a in summaries if a.get(value_key) is not None]
+    def _record(
+        value_key: str, at_key: str, pick, skip_zero: bool = False
+    ) -> dict[str, Any] | None:
+        # Oldest first, so the first activity that set a value keeps the record.
+        candidates = sorted(
+            (a for a in summaries if a.get(value_key) is not None), key=_sort_start
+        )
         if not candidates:
             return None
         best = pick(candidates, key=lambda a: a[value_key])
+        if skip_zero and not best[value_key]:
+            return None
         return {
             "value": best[value_key],
             "achieved_at": best.get(at_key) or best.get("start"),
@@ -334,6 +563,9 @@ def overall_records(summaries: Iterable[dict[str, Any]]) -> dict[str, dict[str, 
     return {
         "best_lap": _record("best_lap_s", "best_lap_at", min),
         "fastest_speed": _record("fastest_speed_kph", "fastest_speed_at", max),
+        "longest_flat_streak": _record(
+            "longest_flat_streak_laps", "longest_flat_streak_at", max, skip_zero=True
+        ),
     }
 
 

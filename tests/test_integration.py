@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import json
 from pathlib import Path
 
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
@@ -32,6 +33,9 @@ from custom_components.sporthive.const import (
     CONF_ACCOUNT_ID,
     CONF_CHIP,
     CONF_EXCLUDED,
+    CONF_FAST_LAP_MAX,
+    CONF_FLAT_MARGIN,
+    CONF_FLAT_MIN_LAPS,
     CONF_REFRESH_EXPIRES,
     CONF_REFRESH_TOKEN,
     CONF_SEED_ACTIVITY,
@@ -281,6 +285,20 @@ async def test_setup_backfill_and_statistics(
     laps = hass.states.get("sensor.sporthive_kx_00000_last_training_laps")
     assert laps.state == "26"
     assert len(laps.attributes["lap_times"]) == 4
+    assert laps.attributes["lap_times"][1]["end"] == "2026-11-07T17:06:06.161+01:00"
+    # Laps under 70 s: 55.0, 40.8 and 42.4; no flat streak with the defaults.
+    assert hass.states.get("sensor.sporthive_kx_00000_last_training_fast_laps").state == "3"
+    streak = hass.states.get("sensor.sporthive_kx_00000_last_training_longest_flat_streak")
+    assert streak.state == "0"
+    assert streak.attributes["flat_margin_s"] == 10.0
+    selected = hass.states.get("sensor.sporthive_kx_00000_selected_training")
+    assert selected.state == "2026-11-07T16:04:30+00:00"
+    assert selected.attributes["follows_latest"] is True
+    assert len(selected.attributes["laps"]) == 4
+    assert selected.attributes["laps"][2]["offset_s"] == pytest.approx(1405.714)
+    training = hass.states.get("select.sporthive_kx_00000_training")
+    assert training.state == "Latest training"
+    assert len(training.attributes["options"]) == 4
     assert entry.runtime_data.update_interval == timedelta(hours=3)
 
     await async_wait_recording_done(hass)
@@ -459,3 +477,104 @@ async def test_profile_picture(
     call = _calls(aioclient_mock, "get", "usersandproducts-api")[0]
     assert call[3]["Authorization"] == "Bearer id-token-1"
     assert call[3]["Origin"] == "https://sporthive.com"
+
+
+async def test_select_training_and_lap_settings(
+    recorder_mock, hass: HomeAssistant, aioclient_mock
+) -> None:
+    _mock_login(aioclient_mock)
+    _mock_api(aioclient_mock)
+    entry = _entry()
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Switch the chart to the inline training (the oldest one).
+    options = hass.states.get("select.sporthive_kx_00000_training").attributes["options"]
+    inline = next(o for o in options if "Inline track" in o)
+    assert options[-1] == inline  # newest first
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.sporthive_kx_00000_training", "option": inline},
+        blocking=True,
+    )
+    selected = hass.states.get("sensor.sporthive_kx_00000_selected_training")
+    assert selected.attributes["activity_id"] == INLINE_ID
+    assert selected.attributes["follows_latest"] is False
+    assert selected.attributes["laps"][0]["duration_s"] == 20.5
+    assert hass.states.get("select.sporthive_kx_00000_training").state == inline
+
+    # Wider margin and two-lap streaks: 55.0 and 40.8 now form a streak.
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_FAST_LAP_MAX: 70, CONF_FLAT_MARGIN: 15, CONF_FLAT_MIN_LAPS: 2, CONF_EXCLUDED: []},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_FLAT_MARGIN] == 15.0
+
+    streak = hass.states.get("sensor.sporthive_kx_00000_last_training_longest_flat_streak")
+    assert streak.state == "2"
+    assert streak.attributes["achieved_at"] == "2026-11-07T17:04:30.388+01:00"
+    record = hass.states.get("sensor.sporthive_kx_00000_overall_longest_flat_streak_ice_skating")
+    assert record.state == "2"
+    # The selection survives the reload.
+    selected = hass.states.get("sensor.sporthive_kx_00000_selected_training")
+    assert selected.attributes["activity_id"] == INLINE_ID
+
+    await hass.services.async_call(
+        "select",
+        "select_option",
+        {"entity_id": "select.sporthive_kx_00000_training", "option": "Latest training"},
+        blocking=True,
+    )
+    selected = hass.states.get("sensor.sporthive_kx_00000_selected_training")
+    assert selected.attributes["follows_latest"] is True
+    assert selected.attributes["streaks"][0]["laps"] == 2
+    assert [lap["streak"] for lap in selected.attributes["laps"]] == [1, 1, None, None]
+
+    await async_wait_recording_done(hass)
+    ids = await recorder_mock.async_add_executor_job(list_statistic_ids, hass)
+    stat_ids = {s["statistic_id"] for s in ids}
+    assert {
+        "sporthive:kx_00000_fast_laps",
+        "sporthive:kx_00000_flat_streaks",
+        "sporthive:kx_00000_loc2822_longest_flat_streak",
+    } <= stat_ids
+
+
+async def test_activities_without_laps_are_fetched_again(
+    hass: HomeAssistant, aioclient_mock, hass_storage
+) -> None:
+    """Histories stored before v1.1 have no laps; those activities are fetched once more."""
+    _mock_login(aioclient_mock)
+    _mock_api(aioclient_mock)
+    entry = _entry(**{CONF_ACCOUNT_ID: "MYLAPS-GA-test"})
+    entry.add_to_hass(hass)
+    summary = {
+        "id": 8557340454,
+        "start": OLDER[8557340454],
+        "best_lap_at": OLDER[8557340454],
+        "location_id": 2822,
+        "lap_count": 20,
+    }
+    hass_storage[f"{DOMAIN}.{entry.entry_id}"] = {
+        "version": 1,
+        "key": f"{DOMAIN}.{entry.entry_id}",
+        "data": {
+            "activities": {"8557340454": summary},
+            "pending": [],
+            "listed_all": True,
+            "latest_laps": [],
+            "latest_laps_id": None,
+        },
+    }
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert len(_calls(aioclient_mock, "get", "/training/activities/8557340454/sessions")) == 1
+    stored = hass_storage[f"{DOMAIN}.{entry.entry_id}.laps"]["data"]["activities"]
+    assert set(stored) == {"8582809434", "8557340454", "8524880271"}
+    assert len(stored["8557340454"]) == 4

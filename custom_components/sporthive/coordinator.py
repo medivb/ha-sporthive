@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import logging
 from typing import Any
 
@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import SporthiveAuthError, SporthiveClient, SporthiveError, SporthiveNotFoundError
 from .const import (
@@ -19,7 +20,13 @@ from .const import (
     CONF_ACCOUNT_ID,
     CONF_CHIP,
     CONF_EXCLUDED,
+    CONF_FAST_LAP_MAX,
+    CONF_FLAT_MARGIN,
+    CONF_FLAT_MIN_LAPS,
     CONF_SEED_ACTIVITY,
+    DEFAULT_FAST_LAP_MAX,
+    DEFAULT_FLAT_MARGIN,
+    DEFAULT_FLAT_MIN_LAPS,
     DOMAIN,
     INITIAL_ACTIVITY_COUNT,
     MAX_NEW_ACTIVITIES_PER_UPDATE,
@@ -29,12 +36,18 @@ from .const import (
     UPDATE_INTERVAL,
 )
 from .models import (
+    LapSettings,
     activity_start,
+    analyse_laps,
+    annotate_laps,
     lap_times,
+    location_label,
     location_overview,
+    pack_laps,
     records_by_sport,
     related_activity_ids,
     summarize_activity,
+    unpack_laps,
 )
 from .statistics import async_import_statistics
 
@@ -52,8 +65,22 @@ class SporthiveData:
     excluded_count: int = 0
     account_activity_count: int | None = None
     locations: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Per sport code: {"best_lap": record | None, "fastest_speed": record | None}
+    # Per sport code: {"best_lap": record | None, "fastest_speed": record | None, ...}
     records: dict[str, dict[str, dict[str, Any] | None]] = field(default_factory=dict)
+    # Trainings that can be selected for the lap chart, newest first: (id, label).
+    trainings: list[tuple[str, str]] = field(default_factory=list)
+    # The training shown by the "Selected training" sensor.
+    selected: SelectedTraining | None = None
+
+
+@dataclass
+class SelectedTraining:
+    """One training with all its laps and flat streaks, for charts."""
+
+    summary: dict[str, Any]
+    laps: list[dict[str, Any]]
+    streaks: list[dict[str, Any]]
+    follow_latest: bool
 
 
 class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
@@ -76,7 +103,19 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
         self._store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
+        # All laps per activity, kept apart from the summaries because this
+        # file is much larger and only changes when new activities arrive.
+        self._laps_store: Store[dict[str, Any]] = Store(
+            hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.laps"
+        )
         self._state: dict[str, Any] = {}
+        self._laps: dict[str, list[list[Any]]] = {}
+        self._analysis: dict[str, dict[str, Any]] = {}
+        self.lap_settings = LapSettings(
+            fast_lap_max_s=float(entry.options.get(CONF_FAST_LAP_MAX, DEFAULT_FAST_LAP_MAX)),
+            flat_margin_s=float(entry.options.get(CONF_FLAT_MARGIN, DEFAULT_FLAT_MARGIN)),
+            flat_min_laps=int(entry.options.get(CONF_FLAT_MIN_LAPS, DEFAULT_FLAT_MIN_LAPS)),
+        )
         # Re-import statistics once after every (re)load, e.g. after the
         # exclusions changed or after an upgrade.
         self._needs_import = True
@@ -87,16 +126,20 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
         self._state = {
             "activities": stored.get("activities", {}),
             "pending": stored.get("pending", []),
-            "latest_laps": stored.get("latest_laps", []),
-            "latest_laps_id": stored.get("latest_laps_id"),
             "listed_all": stored.get("listed_all", False),
             "account_activity_count": stored.get("account_activity_count"),
             "statistic_ids": stored.get("statistic_ids", []),
+            "selected_activity": stored.get("selected_activity"),
         }
+        stored_laps = await self._laps_store.async_load() or {}
+        self._laps = stored_laps.get("activities", {})
         # Activities stored by older versions lack the time of the best and
-        # fastest lap; fetch those once more.
+        # fastest lap (before v0.5) or their laps (before v1.1); fetch those
+        # once more.
         for key, summary in self._state["activities"].items():
-            if "best_lap_at" not in summary and key not in self._excluded:
+            if key in self._excluded:
+                continue
+            if "best_lap_at" not in summary or key not in self._laps:
                 if int(key) not in self._state["pending"]:
                     self._state["pending"].append(int(key))
 
@@ -113,7 +156,61 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
         return self._state["activities"]
 
     def _included(self) -> list[dict[str, Any]]:
-        return [a for k, a in self.all_activities.items() if k not in self._excluded]
+        """Included activities, with their fast-lap and flat-streak figures."""
+        return [
+            {**a, **self._analyse(k)}
+            for k, a in self.all_activities.items()
+            if k not in self._excluded
+        ]
+
+    def laps(self, activity_id: str) -> list[dict[str, Any]] | None:
+        """All laps of one activity, or None if they are not fetched yet."""
+        rows = self._laps.get(str(activity_id))
+        return None if rows is None else unpack_laps(rows)
+
+    def _analyse(self, activity_id: str) -> dict[str, Any]:
+        if activity_id not in self._analysis:
+            self._analysis[activity_id] = analyse_laps(self.laps(activity_id), self.lap_settings)
+        return self._analysis[activity_id]
+
+    def _trainings(self, included: list[dict[str, Any]]) -> list[tuple[str, str]]:
+        """(id, label) per training, newest first, with unique labels."""
+        result: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for summary in sorted(included, key=activity_start, reverse=True):
+            label = (
+                f"{dt_util.as_local(activity_start(summary)).strftime('%Y-%m-%d %H:%M')} – "
+                f"{location_label(summary)} – {summary.get('lap_count')} laps"
+            )
+            if label in seen:
+                label = f"{label} ({summary['id']})"
+            seen.add(label)
+            result.append((str(summary["id"]), label))
+        return result
+
+    def _selected(self, included: list[dict[str, Any]]) -> SelectedTraining | None:
+        by_id = {str(a["id"]): a for a in included}
+        chosen = self._state.get("selected_activity")
+        follow_latest = chosen not in by_id
+        if follow_latest:
+            if not included:
+                return None
+            summary = max(included, key=activity_start)
+        else:
+            summary = by_id[chosen]
+        laps, streaks = annotate_laps(self.laps(str(summary["id"])) or [], self.lap_settings)
+        return SelectedTraining(summary=summary, laps=laps, streaks=streaks, follow_latest=follow_latest)
+
+    async def async_select_training(self, activity_id: str | None) -> None:
+        """Show another training in the "Selected training" sensor.
+
+        None follows the latest training.
+        """
+        self._state["selected_activity"] = activity_id
+        await self._store.async_save(self._state)
+        if self.data is not None:
+            self.data = replace(self.data, selected=self._selected(self._included()))
+            self.async_update_listeners()
 
     def _latest_summary(self) -> dict[str, Any] | None:
         included = self._included()
@@ -213,33 +310,31 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
 
                 summary = summarize_activity(activity, sessions)
                 self.all_activities[str(activity_id)] = summary
+                self._laps[str(activity_id)] = pack_laps(lap_times(sessions))
+                self._analysis.pop(str(activity_id), None)
                 self._state["pending"].pop(0)
                 processed += 1
                 new_found += 1
-
-                newest = self._latest_summary()
-                if newest and newest["id"] == summary["id"]:
-                    self._state["latest_laps"] = lap_times(sessions)
-                    self._state["latest_laps_id"] = summary["id"]
 
         except SporthiveAuthError as err:
             raise ConfigEntryAuthFailed("Signing in to Sporthive failed") from err
         except SporthiveError as err:
             raise UpdateFailed(f"Error communicating with Sporthive: {err}") from err
         finally:
+            if new_found:
+                await self._laps_store.async_save({"activities": self._laps})
             if changed or new_found:
                 await self._store.async_save(self._state)
 
-        latest = self._latest_summary()
-        if latest is None or self._state.get("latest_laps_id") != latest["id"]:
-            # The newest activity was excluded; its lap list no longer applies.
-            laps: list[dict[str, Any]] = []
-        else:
-            laps = self._state["latest_laps"]
+        included = self._included()
+        latest = max(included, key=activity_start) if included else None
+        laps: list[dict[str, Any]] = []
+        if latest is not None:
+            laps, _ = annotate_laps(self.laps(str(latest["id"])) or [], self.lap_settings)
 
         if new_found or self._needs_import:
             self._state["statistic_ids"] = async_import_statistics(
-                self.hass, self.chip_code, self._included(), self._state["statistic_ids"]
+                self.hass, self.chip_code, included, self._state["statistic_ids"]
             )
             self._needs_import = False
             await self._store.async_save(self._state)
@@ -258,10 +353,12 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
         return SporthiveData(
             latest=latest,
             latest_laps=laps,
-            activity_count=len(self._included()),
+            activity_count=len(included),
             pending_count=len(self._state["pending"]),
             excluded_count=len(self._excluded & set(self.all_activities)),
             account_activity_count=self._state.get("account_activity_count"),
-            locations=location_overview(self._included()),
-            records=records_by_sport(self._included()),
+            locations=location_overview(included),
+            records=records_by_sport(included),
+            trainings=self._trainings(included),
+            selected=self._selected(included),
         )

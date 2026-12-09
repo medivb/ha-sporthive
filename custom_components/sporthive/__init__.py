@@ -18,10 +18,17 @@ from homeassistant.helpers.storage import Store
 
 from .api import SporthiveClient
 from .auth import SporthiveAuth
-from .const import CONF_EXCLUDED, CONF_REFRESH_EXPIRES, CONF_REFRESH_TOKEN, DOMAIN, STORAGE_VERSION
+from .const import (
+    CONF_EXCLUDED,
+    CONF_REFRESH_EXPIRES,
+    CONF_REFRESH_TOKEN,
+    DOMAIN,
+    LAP_SETTING_KEYS,
+    STORAGE_VERSION,
+)
 from .coordinator import SporthiveCoordinator
 
-PLATFORMS: list[Platform] = [Platform.IMAGE, Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.IMAGE, Platform.SELECT, Platform.SENSOR]
 
 type SporthiveConfigEntry = ConfigEntry[SporthiveCoordinator]
 
@@ -88,13 +95,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: SporthiveConfigEntry) ->
 
 
 async def _async_options_updated(hass: HomeAssistant, entry: SporthiveConfigEntry) -> None:
-    """Reload when the excluded activities change.
+    """Reload when the excluded activities or the lap settings change.
 
     The listener also fires when the stored refresh token is updated; that
     must not cause a reload.
     """
+    coordinator = entry.runtime_data
     excluded = {str(i) for i in entry.options.get(CONF_EXCLUDED, [])}
-    if excluded != entry.runtime_data.excluded:
+    settings = coordinator.lap_settings
+    current = {key: getattr(settings, key) for key in LAP_SETTING_KEYS}
+    wanted = {key: entry.options.get(key, current[key]) for key in LAP_SETTING_KEYS}
+    if excluded != coordinator.excluded or any(
+        float(wanted[key]) != float(current[key]) for key in LAP_SETTING_KEYS
+    ):
         await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -106,3 +119,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: SporthiveConfigEntry) -
 async def async_remove_entry(hass: HomeAssistant, entry: SporthiveConfigEntry) -> None:
     """Delete the locally stored history when the entry is removed."""
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    await Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}.laps").async_remove()

@@ -130,6 +130,18 @@ SENSORS: tuple[SporthiveSensorDescription, ...] = (
         value_fn=_latest("average_speed_kph"),
     ),
     SporthiveSensorDescription(
+        key="fast_laps",
+        name="Last training fast laps",
+        icon="mdi:speedometer",
+        value_fn=_latest("fast_lap_count"),
+    ),
+    SporthiveSensorDescription(
+        key="longest_flat_streak",
+        name="Last training longest flat streak",
+        icon="mdi:chart-timeline-variant",
+        value_fn=_latest("longest_flat_streak_laps"),
+    ),
+    SporthiveSensorDescription(
         key="activities",
         name="Activities imported",
         icon="mdi:history",
@@ -146,6 +158,7 @@ async def async_setup_entry(
     """Set up Sporthive sensors."""
     coordinator = entry.runtime_data
     async_add_entities(SporthiveSensor(coordinator, description) for description in SENSORS)
+    async_add_entities([SporthiveSelectedTrainingSensor(coordinator)])
 
     # Per-location sensors, added when a new location shows up.
     known: set[str] = set()
@@ -249,6 +262,21 @@ class SporthiveSensor(CoordinatorEntity[SporthiveCoordinator], SensorEntity):
             attrs["achieved_at"] = latest.get("best_lap_at")
         if key == "fastest_speed":
             attrs["achieved_at"] = latest.get("fastest_speed_at")
+        settings = self.coordinator.lap_settings
+        if key == "fast_laps":
+            attrs.update(
+                fast_lap_max_s=settings.fast_lap_max_s,
+                fast_lap_average_s=latest.get("fast_lap_average_s"),
+            )
+        if key == "longest_flat_streak":
+            attrs.update(
+                achieved_at=latest.get("longest_flat_streak_at"),
+                duration_s=latest.get("longest_flat_streak_s"),
+                flat_streaks=latest.get("flat_streak_count"),
+                fast_lap_max_s=settings.fast_lap_max_s,
+                flat_margin_s=settings.flat_margin_s,
+                flat_min_laps=settings.flat_min_laps,
+            )
         if key == "laps":
             attrs.update({
                 "activity_id": latest["id"],
@@ -380,6 +408,12 @@ RECORD_SENSORS: tuple[SporthiveLocationSensorDescription, ...] = (
         suggested_display_precision=1,
         value_key="fastest_speed",
     ),
+    SporthiveLocationSensorDescription(
+        key="longest_flat_streak",
+        name="Overall longest flat streak",
+        icon="mdi:chart-timeline-variant",
+        value_key="longest_flat_streak",
+    ),
 )
 
 
@@ -431,4 +465,58 @@ class SporthiveSportRecordSensor(CoordinatorEntity[SporthiveCoordinator], Sensor
             "track_length_m": record["track_length_m"],
             "activity_start": record["activity_start"],
             "url": ACTIVITY_URL.format(activity_id=record["activity_id"]),
+        }
+
+
+class SporthiveSelectedTrainingSensor(CoordinatorEntity[SporthiveCoordinator], SensorEntity):
+    """The training chosen with the Training select, with all its laps.
+
+    The state is the start of the training. The ``laps`` and ``streaks``
+    attributes are meant for charts such as the ApexCharts card; they are
+    kept out of the recorder database.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Selected training"
+    _attr_icon = "mdi:chart-bar"
+    _attr_device_class = SensorDeviceClass.TIMESTAMP
+    _unrecorded_attributes = frozenset({"laps", "streaks"})
+
+    def __init__(self, coordinator: SporthiveCoordinator) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{coordinator.chip_code.lower()}_selected_training"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, coordinator.chip_code)})
+
+    @property
+    def native_value(self) -> datetime | None:
+        selected = self.coordinator.data.selected
+        if selected is None or not selected.summary.get("start"):
+            return None
+        return datetime.fromisoformat(selected.summary["start"])
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        selected = self.coordinator.data.selected
+        if selected is None:
+            return None
+        summary = selected.summary
+        settings = self.coordinator.lap_settings
+        return {
+            "activity_id": summary["id"],
+            "url": ACTIVITY_URL.format(activity_id=summary["id"]),
+            "follows_latest": selected.follow_latest,
+            "location": summary.get("location"),
+            "sport": sport_name(summary.get("sport")),
+            "track_length_m": summary.get("track_length_m"),
+            "lap_count": summary.get("lap_count"),
+            "best_lap_s": summary.get("best_lap_s"),
+            "fast_lap_count": summary.get("fast_lap_count"),
+            "fast_lap_average_s": summary.get("fast_lap_average_s"),
+            "flat_streak_count": summary.get("flat_streak_count"),
+            "longest_flat_streak_laps": summary.get("longest_flat_streak_laps"),
+            "fast_lap_max_s": settings.fast_lap_max_s,
+            "flat_margin_s": settings.flat_margin_s,
+            "flat_min_laps": settings.flat_min_laps,
+            "laps": selected.laps,
+            "streaks": selected.streaks,
         }

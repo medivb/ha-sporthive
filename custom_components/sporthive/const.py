@@ -26,6 +26,16 @@ CONF_SEED_ACTIVITY = "seed_activity_id"
 CONF_ACCOUNT_ID = "account_id"
 # Option: activity IDs (as strings) that are not used for sensors or statistics.
 CONF_EXCLUDED = "excluded_activities"
+# Options: a lap is "fast" when it is quicker than this (seconds).
+CONF_FAST_LAP_MAX = "fast_lap_max_s"
+# Options: maximum difference between the slowest and fastest lap of a flat streak.
+CONF_FLAT_MARGIN = "flat_margin_s"
+# Options: minimum number of laps in a flat streak.
+CONF_FLAT_MIN_LAPS = "flat_min_laps"
+DEFAULT_FAST_LAP_MAX = 70.0
+DEFAULT_FLAT_MARGIN = 10.0
+DEFAULT_FLAT_MIN_LAPS = 3
+LAP_SETTING_KEYS = (CONF_FAST_LAP_MAX, CONF_FLAT_MARGIN, CONF_FLAT_MIN_LAPS)
 
 # Normal polling interval once the history is complete.
 UPDATE_INTERVAL = timedelta(hours=3)

@@ -41,10 +41,18 @@
   "options": {
     "step": {
       "init": {
-        "title": "Sporthive activities",
-        "description": "Tick the activities that should be ignored. They are left out of the sensors and the long-term statistics; the statistics are rebuilt after saving.",
+        "title": "Sporthive settings",
+        "description": "A lap is fast when it is quicker than the fast-lap limit. A flat streak is a run of consecutive fast laps in one session in which the slowest and the fastest lap differ by at most the margin. Ticked activities are left out of the sensors and the long-term statistics. The statistics are rebuilt after saving.",
         "data": {
-          "excluded_activities": "Ignored activities"
+          "excluded_activities": "Ignored activities",
+          "fast_lap_max_s": "Fast-lap limit",
+          "flat_margin_s": "Flat-streak margin",
+          "flat_min_laps": "Minimum laps in a flat streak"
+        },
+        "data_description": {
+          "fast_lap_max_s": "Laps quicker than this count as fast laps.",
+          "flat_margin_s": "Maximum difference between the slowest and the fastest lap of a streak.",
+          "flat_min_laps": "Shorter runs do not count as a flat streak."
         }
       }
     }
