@@ -15,3 +15,4 @@ def auto_enable_custom_integrations(recorder_mock, enable_custom_integrations):
 def no_delay(monkeypatch):
     """Skip the polite delay between API requests."""
     monkeypatch.setattr("custom_components.sporthive.coordinator.REQUEST_DELAY_SECONDS", 0)
+    monkeypatch.setattr("custom_components.sporthive.competitions.SSR_REQUEST_DELAY_SECONDS", 0)

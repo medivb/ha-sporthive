@@ -23,6 +23,7 @@ from . import SporthiveConfigEntry
 from .const import ACTIVITY_URL, DOMAIN
 from .coordinator import SporthiveCoordinator, SporthiveData
 from .models import sport_icon, sport_name, sport_slug
+from .sensor_competitions import async_setup_competition_sensors
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -195,6 +196,12 @@ async def async_setup_entry(
 
     _add_sports()
     entry.async_on_unload(coordinator.async_add_listener(_add_sports))
+
+    # SpeedskatingResults.com competition results, when a skater ID is set.
+    if coordinator.results_coordinator is not None:
+        async_setup_competition_sensors(
+            coordinator.results_coordinator, async_add_entities, entry.async_on_unload
+        )
 
     # v0.4 had combined records across sports; remove those entities.
     registry = er.async_get(hass)

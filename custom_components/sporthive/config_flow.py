@@ -40,6 +40,11 @@ from .api import (
     SporthiveTokenRejectedError,
 )
 from .auth import SporthiveLoginFlowError
+from .competitions import (
+    SpeedskatingResultsClient,
+    SpeedskatingResultsError,
+    parse_skater_id,
+)
 from .const import (
     ACTIVITY_URL,
     CONF_ACCOUNT_ID,
@@ -52,6 +57,7 @@ from .const import (
     CONF_REFRESH_EXPIRES,
     CONF_REFRESH_TOKEN,
     CONF_SEED_ACTIVITY,
+    CONF_SSR_SKATER,
     DEFAULT_FAST_LAP_MAX,
     DEFAULT_FLAT_MARGIN,
     DEFAULT_FLAT_MIN_LAPS,
@@ -60,6 +66,7 @@ from .const import (
 from .models import activity_start, location_label, parse_activity_id
 
 _LOGGER = logging.getLogger(__name__)
+SSR_EXAMPLE_URL = "https://speedskatingresults.com/index.php?p=18&s=123456"
 
 _USERNAME_SELECTOR = TextSelector(
     TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="username")
@@ -201,16 +208,31 @@ class SporthiveOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Show the lap settings and all known activities; ticked ones are excluded."""
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                data={
+            skater_text = (user_input.get(CONF_SSR_SKATER) or "").strip()
+            skater_id = parse_skater_id(skater_text)
+            if skater_text and skater_id is None:
+                errors[CONF_SSR_SKATER] = "invalid_skater"
+            elif skater_id is not None:
+                client = SpeedskatingResultsClient(async_get_clientsession(self.hass))
+                try:
+                    if not await client.async_check_skater(skater_id):
+                        errors[CONF_SSR_SKATER] = "unknown_skater"
+                except SpeedskatingResultsError as err:
+                    _LOGGER.warning("SpeedskatingResults.com check failed: %s", err)
+                    errors[CONF_SSR_SKATER] = "ssr_cannot_connect"
+            if not errors:
+                data = {
                     CONF_FAST_LAP_MAX: float(user_input[CONF_FAST_LAP_MAX]),
                     CONF_FLAT_MARGIN: float(user_input[CONF_FLAT_MARGIN]),
                     CONF_FLAT_MIN_LAPS: int(user_input[CONF_FLAT_MIN_LAPS]),
                     CONF_EXCLUDED: sorted(user_input.get(CONF_EXCLUDED, [])),
                 }
-            )
-        saved = self.config_entry.options
+                if skater_id is not None:
+                    data[CONF_SSR_SKATER] = str(skater_id)
+                return self.async_create_entry(data=data)
+        saved = {**self.config_entry.options, **(user_input or {})}
 
         coordinator = getattr(self.config_entry, "runtime_data", None)
         activities = coordinator.all_activities.values() if coordinator else []
@@ -256,6 +278,10 @@ class SporthiveOptionsFlow(OptionsFlow):
                     ): NumberSelector(
                         NumberSelectorConfig(min=2, max=100, step=1, mode=NumberSelectorMode.BOX)
                     ),
+                    vol.Optional(
+                        CONF_SSR_SKATER,
+                        description={"suggested_value": saved.get(CONF_SSR_SKATER, "")},
+                    ): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
                     vol.Optional(CONF_EXCLUDED, default=current): SelectSelector(
                         SelectSelectorConfig(
                             options=options, multiple=True, mode=SelectSelectorMode.LIST
@@ -263,4 +289,6 @@ class SporthiveOptionsFlow(OptionsFlow):
                     )
                 }
             ),
+            errors=errors,
+            description_placeholders={"ssr_example": SSR_EXAMPLE_URL},
         )

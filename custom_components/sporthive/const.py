@@ -36,6 +36,10 @@ DEFAULT_FAST_LAP_MAX = 70.0
 DEFAULT_FLAT_MARGIN = 10.0
 DEFAULT_FLAT_MIN_LAPS = 3
 LAP_SETTING_KEYS = (CONF_FAST_LAP_MAX, CONF_FLAT_MARGIN, CONF_FLAT_MIN_LAPS)
+# Options: SpeedskatingResults.com skater ID (the s= value of the skater's page).
+CONF_SSR_SKATER = "speedskatingresults_skater_id"
+# Device identifier prefix for the competition results device.
+SSR_DEVICE_PREFIX = "ssr_"
 
 # Normal polling interval once the history is complete.
 UPDATE_INTERVAL = timedelta(hours=3)

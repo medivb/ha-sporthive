@@ -42,19 +42,26 @@
     "step": {
       "init": {
         "title": "Sporthive instellingen",
-        "description": "Een ronde is snel als die sneller is dan de snelle-rondegrens. Een vlakke reeks is een opeenvolging van snelle ronden in één sessie waarin de langzaamste en de snelste ronde maximaal de marge van elkaar verschillen. Geselecteerde activiteiten worden niet meegenomen in de sensoren en de lange-termijn statistieken; na opslaan worden de statistieken opnieuw gegenereerd.",
+        "description": "Een ronde is snel als die sneller is dan de snelle-rondegrens. Een vlakke reeks is een opeenvolging van snelle ronden in één sessie waarin de langzaamste en de snelste ronde maximaal de marge van elkaar verschillen. Geselecteerde activiteiten worden niet meegenomen in de sensoren en de lange-termijn statistieken; na opslaan worden de statistieken opnieuw gegenereerd. Met het SpeedskatingResults.com rijder-ID worden je wedstrijduitslagen toegevoegd.",
         "data": {
           "excluded_activities": "Genegeerde activiteiten",
           "fast_lap_max_s": "Snelle-rondegrens",
           "flat_margin_s": "Marge vlakke reeks",
-          "flat_min_laps": "Minimum aantal ronden in een vlakke reeks"
+          "flat_min_laps": "Minimum aantal ronden in een vlakke reeks",
+          "speedskatingresults_skater_id": "SpeedskatingResults.com rijder-ID"
         },
         "data_description": {
           "fast_lap_max_s": "Ronden sneller dan dit tellen als snelle ronden.",
           "flat_margin_s": "Maximaal verschil tussen de langzaamste en de snelste ronde van een reeks.",
-          "flat_min_laps": "Kortere reeksen tellen niet als vlakke reeks."
+          "flat_min_laps": "Kortere reeksen tellen niet als vlakke reeks.",
+          "speedskatingresults_skater_id": "Optioneel. Voegt je wedstrijduitslagen van SpeedskatingResults.com toe. Open op speedskatingresults.com een wedstrijd die je hebt gereden, klik op je naam en kopieer het getal na s= in het adres, bijvoorbeeld 123456 in {ssr_example}. Je kunt ook het hele adres plakken. Laat leeg om het uit te zetten."
         }
       }
+    },
+    "error": {
+      "invalid_skater": "Geen rijder-ID gevonden. Vul het getal na s= in het adres van je rijderspagina in.",
+      "unknown_skater": "SpeedskatingResults.com kent dit rijder-ID niet.",
+      "ssr_cannot_connect": "Kon SpeedskatingResults.com niet bereiken. Probeer het later opnieuw."
     }
   }
 }

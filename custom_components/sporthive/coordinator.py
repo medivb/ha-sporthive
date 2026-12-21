@@ -97,6 +97,8 @@ class SporthiveCoordinator(DataUpdateCoordinator[SporthiveData]):
             update_interval=UPDATE_INTERVAL,
         )
         self.client = client
+        # SpeedskatingResults.com competition results, when a skater ID is set.
+        self.results_coordinator: Any = None
         self.chip_code: str = entry.data[CONF_CHIP]
         self._seed_id: int = entry.data[CONF_SEED_ACTIVITY]
         self._excluded: set[str] = {str(i) for i in entry.options.get(CONF_EXCLUDED, [])}

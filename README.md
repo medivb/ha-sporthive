@@ -11,6 +11,7 @@ Imports MYLAPS Sporthive **practice (training)** results into Home Assistant:
 - The full history as **long-term statistics**, for the *Statistics graph* card:
   - per location (lap times are only comparable on the same track): `sporthive:<chip>_loc<location id>_best_lap`, `_average_lap`, `_median_lap`, `_fastest_speed`, `_laps`, `_distance`, `_active_time`, `_fast_laps`, `_flat_streaks`, `_longest_flat_streak`;
   - overall totals across locations: `sporthive:<chip>_laps`, `_distance`, `_active_time`, `_fast_laps`, `_flat_streaks`.
+- **Competition results** (optional) from [SpeedskatingResults.com](https://speedskatingresults.com): a personal record per distance, the last competition and all competitions, each result with a link to the full results of that race. See [Competition results](#competition-results-from-speedskatingresultscom).
 
 > Unofficial. The author has no professional relation with MYLAPS or Sporthive. It uses the private API behind sporthive.com (`practice-api.speedhive.com`), which can change without notice. Check the MYLAPS terms of use before relying on it.
 
@@ -147,9 +148,30 @@ For progress over time, use the *Statistics graph* card with the statistics `spo
 
 *Settings → Devices & services → MYLAPS Sporthive Custom Integration → Configure* has the fast-lap limit, the flat-streak margin and the minimum laps in a flat streak, and lists all activities. Tick the ones to ignore (for example a test session); they are left out of the sensors and statistics, and the statistics are rebuilt.
 
+## Competition results from SpeedskatingResults.com
+
+The integration can add your competition results from [SpeedskatingResults.com](https://speedskatingresults.com), using its public API. The data is provided by SpeedskatingResults.com; the API is free for non-commercial use.
+
+**Find your skater ID**
+
+1. Go to https://speedskatingresults.com and open a competition you skated.
+2. Click your name. The address of your skater page ends in `s=` followed by a number, for example `https://speedskatingresults.com/index.php?p=18&s=123456`. That number (`123456` here) is your skater ID.
+
+**Turn it on**
+
+*Settings → Devices & services → MYLAPS Sporthive Custom Integration → Configure* → **SpeedskatingResults.com skater ID**: enter the number, or paste the whole address. Leave the field empty to turn it off again.
+
+**What you get** (on a separate *SpeedskatingResults.com competitions* device, refreshed every 6 hours):
+
+- *Personal record <distance> m* for every distance you skated (e.g. `sensor.speedskatingresults_com_competitions_personal_record_500_m`), in seconds. Attributes: `time` as shown on the site (e.g. `1.52,55`), `date`, `competition`, `location`, `url` (the full results of that race), `season_best_s` and `season_best` (current season, July–June), `last_result`, `result_count` and `results` (every result on that distance, newest first, each with its `url`).
+- *Last competition*: the name of your most recent competition, with `date`, `location`, `url` (the competition page) and `results` (each distance with its time and `url`).
+- *Competitions*: the number of competitions, with a `competitions` attribute listing all of them and their results.
+
+A time that is not a time (for example `DQ`) is kept in the history but does not count for records.
+
 ## Privacy
 
-Only the chip code, your MYLAPS account ID (needed to list your activities) and the training figures are stored. Chip labels and other personal fields from the API are not stored or shown. The local history is kept in `.storage/sporthive.<entry_id>` and the laps in `.storage/sporthive.<entry_id>.laps`; both are deleted when the integration is removed.
+Only the chip code, your MYLAPS account ID (needed to list your activities), the optional SpeedskatingResults.com skater ID and the training figures are stored. Chip labels and other personal fields from the API are not stored or shown. The local history is kept in `.storage/sporthive.<entry_id>` and the laps in `.storage/sporthive.<entry_id>.laps`; both are deleted when the integration is removed.
 
 ## Development
 

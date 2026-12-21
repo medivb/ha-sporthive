@@ -14,15 +14,19 @@ from homeassistant.helpers.aiohttp_client import (
     async_create_clientsession,
     async_get_clientsession,
 )
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 
 from .api import SporthiveClient
 from .auth import SporthiveAuth
+from .competitions import SpeedskatingResultsCoordinator, parse_skater_id
 from .const import (
     CONF_EXCLUDED,
     CONF_REFRESH_EXPIRES,
     CONF_REFRESH_TOKEN,
+    CONF_SSR_SKATER,
     DOMAIN,
+    SSR_DEVICE_PREFIX,
     LAP_SETTING_KEYS,
     STORAGE_VERSION,
 )
@@ -88,6 +92,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: SporthiveConfigEntry) ->
     coordinator = SporthiveCoordinator(hass, entry, client)
     await coordinator.async_load()
     await coordinator.async_config_entry_first_refresh()
+
+    skater_id = parse_skater_id(entry.options.get(CONF_SSR_SKATER))
+    if skater_id:
+        results = SpeedskatingResultsCoordinator(hass, entry, skater_id)
+        # A SpeedskatingResults.com outage must not block the Sporthive data:
+        # async_refresh() does not raise; the entities show unavailable instead.
+        await results.async_refresh()
+        coordinator.results_coordinator = results
+    else:
+        _remove_competition_devices(hass, entry)
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -101,6 +115,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: SporthiveConfigEntr
     must not cause a reload.
     """
     coordinator = entry.runtime_data
+    results = coordinator.results_coordinator
+    if parse_skater_id(entry.options.get(CONF_SSR_SKATER)) != (results.skater_id if results else None):
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
     excluded = {str(i) for i in entry.options.get(CONF_EXCLUDED, [])}
     settings = coordinator.lap_settings
     current = {key: getattr(settings, key) for key in LAP_SETTING_KEYS}
@@ -109,6 +127,16 @@ async def _async_options_updated(hass: HomeAssistant, entry: SporthiveConfigEntr
         float(wanted[key]) != float(current[key]) for key in LAP_SETTING_KEYS
     ):
         await hass.config_entries.async_reload(entry.entry_id)
+
+
+@callback
+def _remove_competition_devices(hass: HomeAssistant, entry: SporthiveConfigEntry) -> None:
+    """Remove the SpeedskatingResults.com device after its skater ID was cleared."""
+    registry = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(registry, entry.entry_id):
+        if any(domain == DOMAIN and ident.startswith(SSR_DEVICE_PREFIX)
+               for domain, ident in device.identifiers):
+            registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SporthiveConfigEntry) -> bool:
